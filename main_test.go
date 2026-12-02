@@ -112,8 +112,8 @@ func TestRepositorySeparatesIssuesAndFindsApplicationDeploy(t *testing.T) {
 			if !strings.Contains(r.URL.Query().Get("q"), "is:issue") {
 				t.Error("must exclude PRs from issue count")
 			}
-			if !strings.Contains(r.URL.Query().Get("q"), `NOT "Dependency Dashboard" in:title`) {
-				t.Error("must exclude Dependency Dashboard issues by title")
+			if r.URL.Query().Get("q") != "repo:owner/repo is:open is:issue" {
+				t.Errorf("unexpected issue query: %s", r.URL.Query().Get("q"))
 			}
 			w.Write([]byte(`{"total_count":7}`))
 		case "/repos/owner/repo/pulls":

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"time"
 )
 
 type DependencyUpdate struct {
@@ -20,8 +21,12 @@ type DependencyMR struct {
 	State  string `json:"state"`
 }
 
-// Workflows are discovered separately from the short deployment run history:
-// weekly Renovate runs can easily be displaced by delivery and review workflows.
+// Dependabot version updates run as a dynamic GitHub Actions workflow. Workflows
+// are discovered separately from the short deployment run history: weekly
+// Dependabot runs can easily be displaced by delivery and review workflows.
+const dependabotWorkflowPath = "dynamic/dependabot/dependabot-updates"
+const dependabotLogin = "dependabot[bot]"
+
 func (d *Dashboard) dependencyUpdate(ctx context.Context, repo string) (*DependencyUpdate, error) {
 	result := &DependencyUpdate{MRs: []DependencyMR{}, Outcome: "unknown"}
 	base := d.githubURL + "/repos/" + repo
@@ -37,7 +42,7 @@ func (d *Dashboard) dependencyUpdate(ctx context.Context, repo string) (*Depende
 			return result, err
 		}
 		for _, workflow := range data.Workflows {
-			if workflow.Path == ".github/workflows/update_dependencies.yml" {
+			if workflow.Path == dependabotWorkflowPath {
 				workflowID = workflow.ID
 				break
 			}
@@ -51,10 +56,10 @@ func (d *Dashboard) dependencyUpdate(ctx context.Context, repo string) (*Depende
 	}
 	var data struct {
 		Runs []struct {
-			ID                 int64
-			Attempt            int `json:"run_attempt"`
 			Status, Conclusion string
 			HTMLURL            string `json:"html_url"`
+			CreatedAt          string `json:"created_at"`
+			RunStartedAt       string `json:"run_started_at"`
 			UpdatedAt          string `json:"updated_at"`
 		} `json:"workflow_runs"`
 	}
@@ -74,39 +79,70 @@ func (d *Dashboard) dependencyUpdate(ctx context.Context, repo string) (*Depende
 		result.Outcome = "pending"
 		return result, nil
 	}
-	if run.ID <= 0 || run.Attempt <= 0 {
-		return result, fmt.Errorf("dependency run identity unavailable")
+	startedAt := run.RunStartedAt
+	if startedAt == "" {
+		startedAt = run.CreatedAt
 	}
-	logs, err := d.dependencyLogs(ctx, fmt.Sprintf("%s/actions/runs/%d/attempts/%d/logs", base, run.ID, run.Attempt))
+	start, err := time.Parse(time.RFC3339, startedAt)
 	if err != nil {
-		return result, err
+		return result, fmt.Errorf("dependency run start unavailable")
 	}
-	affected, err := affectedDependencyPRs(logs, repo)
-	if err != nil {
-		return result, err
+	end, err := time.Parse(time.RFC3339, run.UpdatedAt)
+	if err != nil || end.Before(start) {
+		return result, fmt.Errorf("dependency run end unavailable")
 	}
-	numbers := []int{}
+	within := func(t time.Time) bool { return !t.Before(start) && !t.After(end) }
+	// Dependabot leaves no PR evidence outside its own PRs, so attribute
+	// Dependabot-authored PRs created or updated during the run window to it.
 	created, updated := false, false
-	for number, isCreated := range affected {
-		numbers = append(numbers, number)
-		created = created || isCreated
-		updated = updated || !isCreated
-	}
-	sort.Ints(numbers)
-	for _, number := range numbers {
-		var pr struct {
-			Title, State string
-			MergedAt     *string `json:"merged_at"`
+	for page := 1; ; page++ {
+		var prs []struct {
+			Number    int
+			Title     string
+			State     string
+			HTMLURL   string  `json:"html_url"`
+			MergedAt  *string `json:"merged_at"`
+			CreatedAt string  `json:"created_at"`
+			UpdatedAt string  `json:"updated_at"`
+			User      struct{ Login string }
 		}
-		if err := getJSON(ctx, d.github, fmt.Sprintf("%s/pulls/%d", base, number), d.githubToken, &pr); err != nil {
+		if err := getJSON(ctx, d.github, fmt.Sprintf("%s/pulls?state=all&sort=updated&direction=desc&per_page=100&page=%d", base, page), d.githubToken, &prs); err != nil {
 			return result, err
 		}
-		state := pr.State
-		if pr.MergedAt != nil {
-			state = "merged"
+		older := false
+		for _, pr := range prs {
+			updatedAt, err := time.Parse(time.RFC3339, pr.UpdatedAt)
+			if err != nil {
+				return result, fmt.Errorf("invalid dependency PR timestamp")
+			}
+			if updatedAt.Before(start) {
+				older = true
+				break
+			}
+			if pr.User.Login != dependabotLogin {
+				continue
+			}
+			createdAt, err := time.Parse(time.RFC3339, pr.CreatedAt)
+			if err != nil {
+				return result, fmt.Errorf("invalid dependency PR timestamp")
+			}
+			isCreated := within(createdAt)
+			if !isCreated && (!createdAt.Before(start) || !within(updatedAt)) {
+				continue
+			}
+			created = created || isCreated
+			updated = updated || !isCreated
+			state := pr.State
+			if pr.MergedAt != nil {
+				state = "merged"
+			}
+			result.MRs = append(result.MRs, DependencyMR{Number: pr.Number, Title: pr.Title, URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, pr.Number), State: state})
 		}
-		result.MRs = append(result.MRs, DependencyMR{Number: number, Title: pr.Title, URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), State: state})
+		if older || len(prs) < 100 {
+			break
+		}
 	}
+	sort.Slice(result.MRs, func(i, j int) bool { return result.MRs[i].Number < result.MRs[j].Number })
 	result.Outcome = "no PR created"
 	if len(result.MRs) > 0 {
 		result.Outcome = "PR created"

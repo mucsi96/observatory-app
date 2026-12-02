@@ -38,8 +38,7 @@ func (d *Dashboard) repository(ctx context.Context, repo, workflow string) (*Rep
 			TotalCount int  `json:"total_count"`
 			Incomplete bool `json:"incomplete_results"`
 		}
-		// Renovate's Dependency Dashboard is bookkeeping, not an actionable issue.
-		query := "repo:" + repo + " is:open is:" + kind + ` NOT "Dependency Dashboard" in:title`
+		query := "repo:" + repo + " is:open is:" + kind
 		err := getJSON(ctx, d.github, d.githubURL+"/search/issues?q="+url.QueryEscape(query)+"&per_page=1", d.githubToken, &data)
 		if data.Incomplete {
 			return 0, fmt.Errorf("GitHub search results incomplete")
@@ -75,7 +74,7 @@ func (d *Dashboard) repository(ctx context.Context, repo, workflow string) (*Rep
 	}
 	result.OpenMRs = len(result.MRs)
 	// Existing app delivery workflows have a deploy job; report that job rather
-	// than an unrelated review/renovate workflow or the latest successful release.
+	// than an unrelated review/dependency workflow or the latest successful release.
 	if workflow == "" {
 		workflow = "pipeline.yml"
 	}
