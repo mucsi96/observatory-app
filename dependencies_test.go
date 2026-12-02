@@ -20,6 +20,10 @@ func dependabotPR(number int, login, created, updated string, merged bool) strin
 	return fmt.Sprintf(`{"number":%d,"title":"PR %d","state":"closed","html_url":"https://github.com/o/r/pull/%d","merged_at":%s,"created_at":%q,"updated_at":%q,"user":{"login":%q}}`, number, number, number, mergedAt, created, updated, login)
 }
 
+func batchRun(id int, status, conclusion, started, updated string) string {
+	return fmt.Sprintf(`{"id":%d,"status":%q,"conclusion":%q,"html_url":"https://github.com/o/r/actions/runs/%d","created_at":%q,"run_started_at":%q,"updated_at":%q}`, id, status, conclusion, id, started, started, updated)
+}
+
 func TestDependencyRunEvidence(t *testing.T) {
 	const (
 		before = "2026-09-24T10:00:00Z"
@@ -29,19 +33,38 @@ func TestDependencyRunEvidence(t *testing.T) {
 	)
 	for _, tc := range []struct {
 		name, status, failPath, outcome, startedAt string
-		prs                                        []string
+		prs, runs                                  []string
+		runStatus, runURL, runUpdated              string
 		want                                       []int
 		noRun, noWorkflow, paginate, fail          bool
 	}{
 		{name: "created PR", prs: []string{dependabotPR(42, bot, during, during, true)}, outcome: "PR created", want: []int{42}},
 		{name: "workflow pagination", paginate: true, prs: []string{dependabotPR(42, bot, during, during, true)}, outcome: "PR created", want: []int{42}},
 		{name: "updated existing PR", prs: []string{dependabotPR(42, bot, before, during, true)}, outcome: "PR updated", want: []int{42}},
+		{name: "updated PR merged after run completes stays PR updated", prs: []string{dependabotPR(42, bot, before, after, true)}, outcome: "PR updated", want: []int{42}},
+		{name: "update from commits authored by Dependabot", prs: []string{dependabotPR(46, bot, before, during, true)}, outcome: "PR updated", want: []int{46}},
+		{name: "touched without a Dependabot push ignored", prs: []string{dependabotPR(47, bot, before, during, false)}, outcome: "no PR created"},
+		{name: "timeline lookup fails", failPath: "/repos/o/r/issues/42/timeline", prs: []string{dependabotPR(42, bot, before, during, true)}, outcome: "unknown", fail: true},
 		{name: "created and updated", prs: []string{dependabotPR(43, bot, before, during, false), dependabotPR(42, bot, during, during, true)}, outcome: "PRs created and updated", want: []int{42, 43}},
 		{name: "created_at fallback for run start", startedAt: "-", prs: []string{dependabotPR(42, bot, during, during, true)}, outcome: "PR created", want: []int{42}},
 		{name: "other authors ignored", prs: []string{dependabotPR(42, "someone", during, during, false)}, outcome: "no PR created"},
-		{name: "activity after the run ignored", prs: []string{dependabotPR(44, bot, after, after, false), dependabotPR(43, bot, before, after, false)}, outcome: "no PR created"},
+		{name: "activity after the run ignored", prs: []string{dependabotPR(44, bot, after, after, false), dependabotPR(47, bot, before, after, false)}, outcome: "no PR created"},
 		{name: "PRs older than the run stop paging", prs: []string{dependabotPR(41, bot, before, before, false)}, outcome: "no PR created"},
 		{name: "no PRs despite workflow success", outcome: "no PR created"},
+		{name: "sibling batch run creates PR", runs: []string{
+			batchRun(9, "completed", "success", "2026-10-01T10:00:20Z", "2026-10-01T10:01:00Z"),
+			batchRun(8, "completed", "success", "2026-10-01T10:00:15Z", "2026-10-01T10:00:50Z"),
+			batchRun(7, "completed", "failure", "2026-10-01T09:58:00Z", "2026-10-01T10:10:00Z"),
+			batchRun(6, "completed", "failure", "2026-09-24T10:00:00Z", "2026-09-24T10:10:00Z"),
+		}, prs: []string{dependabotPR(42, bot, during, during, true)}, outcome: "PR created", want: []int{42}, runStatus: "failure", runURL: "https://github.com/o/r/actions/runs/9", runUpdated: "2026-10-01T10:10:00Z"},
+		{name: "batch window stops at previous schedule", runs: []string{
+			batchRun(9, "completed", "success", "2026-10-01T10:08:00Z", "2026-10-01T10:09:00Z"),
+			batchRun(6, "completed", "failure", "2026-10-01T09:30:00Z", "2026-10-01T10:06:00Z"),
+		}, prs: []string{dependabotPR(42, bot, during, during, true)}, outcome: "no PR created", runStatus: "success"},
+		{name: "pending sibling keeps batch pending", runs: []string{
+			batchRun(9, "completed", "failure", "2026-10-01T10:00:20Z", "2026-10-01T10:01:00Z"),
+			batchRun(8, "in_progress", "", "2026-10-01T10:00:15Z", "2026-10-01T10:00:50Z"),
+		}, outcome: "pending", runStatus: "in_progress"},
 		{name: "running", status: "in_progress", outcome: "pending"},
 		{name: "no runs never falls back to old PR", noRun: true, outcome: "unknown"},
 		{name: "no workflow", noWorkflow: true, outcome: "unknown"},
@@ -68,7 +91,11 @@ func TestDependencyRunEvidence(t *testing.T) {
 						fmt.Fprintf(w, `{"workflows":[%s]}`, dependabotWorkflow)
 					}
 				case "/repos/o/r/actions/workflows/12/runs":
-					if r.URL.Query().Get("per_page") != "1" {
+					if tc.runs != nil {
+						fmt.Fprintf(w, `{"workflow_runs":[%s]}`, strings.Join(tc.runs, ","))
+						return
+					}
+					if r.URL.Query().Get("per_page") != "20" {
 						t.Error("must query latest run")
 					}
 					if tc.noRun {
@@ -98,6 +125,12 @@ func TestDependencyRunEvidence(t *testing.T) {
 						}
 					}
 					fmt.Fprintf(w, "[%s]", strings.Join(prs, ","))
+				case "/repos/o/r/issues/42/timeline", "/repos/o/r/issues/43/timeline":
+					fmt.Fprintf(w, `[{"event":"head_ref_force_pushed","actor":{"login":"someone"},"created_at":%q},{"event":"head_ref_force_pushed","actor":{"login":%q},"created_at":%q},{"event":"merged","actor":{"login":"someone"},"created_at":%q}]`, during, bot, during, after)
+				case "/repos/o/r/issues/46/timeline":
+					fmt.Fprintf(w, `[{"event":"committed","author":{"name":%q},"committer":{"date":%q}}]`, bot, during)
+				case "/repos/o/r/issues/47/timeline", "/repos/o/r/issues/1/timeline":
+					fmt.Fprintf(w, `[{"event":"head_ref_force_pushed","actor":{"login":%q},"created_at":%q},{"event":"head_ref_force_pushed","actor":{"login":"someone"},"created_at":%q},{"event":"committed","author":{"name":"someone"},"committer":{"date":%q}}]`, bot, before, during, during)
 				default:
 					t.Errorf("unexpected request: %s", r.URL)
 					w.WriteHeader(404)
@@ -108,6 +141,9 @@ func TestDependencyRunEvidence(t *testing.T) {
 			update, err := d.dependencyUpdate(context.Background(), "o/r")
 			if (err != nil) != tc.fail || update.Outcome != tc.outcome {
 				t.Fatalf("got %+v, %v", update, err)
+			}
+			if tc.runStatus != "" && (update.Run.Status != tc.runStatus || (tc.runURL != "" && update.Run.URL != tc.runURL) || (tc.runUpdated != "" && update.Run.UpdatedAt != tc.runUpdated)) {
+				t.Fatalf("wrong batch run: %+v", update.Run)
 			}
 			if pullPages > 1 {
 				t.Fatalf("paged past PRs older than the run: %d", pullPages)

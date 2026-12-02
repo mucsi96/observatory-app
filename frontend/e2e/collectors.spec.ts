@@ -462,6 +462,7 @@ function dependencyHandler(
     pullStatus?: number;
     noWorkflow?: boolean;
     noRun?: boolean;
+    runs?: Record<string, unknown>[];
   } = {},
 ): Handler {
   return (request) => {
@@ -485,23 +486,42 @@ function dependencyHandler(
         json: {
           workflow_runs: options.noRun
             ? []
-            : [
-                {
-                  id: 7,
-                  status: options.status ?? 'completed',
-                  conclusion: 'success',
-                  html_url: 'https://github.com/o/r/actions/runs/7',
-                  created_at: '2026-10-01T10:00:00Z',
-                  run_started_at: '2026-10-01T10:00:00Z',
-                  updated_at: '2026-10-01T10:10:00Z',
-                },
-              ],
+            : options.runs
+              ? options.runs
+              : [
+                  {
+                    id: 7,
+                    status: options.status ?? 'completed',
+                    conclusion: 'success',
+                    html_url: 'https://github.com/o/r/actions/runs/7',
+                    created_at: '2026-10-01T10:00:00Z',
+                    run_started_at: '2026-10-01T10:00:00Z',
+                    updated_at: '2026-10-01T10:10:00Z',
+                  },
+                ],
         },
       };
     }
     if (request.path === '/repos/o/r/pulls' && request.query.get('state') === 'all') {
       if (options.pullStatus) return { status: options.pullStatus };
       return { json: [...(options.prs ?? []), pr(1, before)] };
+    }
+    const timeline = request.path.match(/^\/repos\/o\/r\/issues\/(\d+)\/timeline$/);
+    if (timeline) {
+      const found = (options.prs ?? []).find((item) => item.number === Number(timeline[1]));
+      const pushedAt =
+        (found as { pushed_at?: string } | undefined)?.pushed_at ?? found?.updated_at;
+      return {
+        json: pushedAt
+          ? [
+              {
+                event: 'head_ref_force_pushed',
+                actor: { login: 'dependabot[bot]' },
+                created_at: pushedAt,
+              },
+            ]
+          : [],
+      };
     }
     return defaultGitHub(request);
   };
@@ -1171,7 +1191,7 @@ test('paginated workflow discovery uses the latest Dependabot run and attributes
     app.requests.github
       .find((event) => event.path === '/repos/o/r/actions/workflows/12/runs')
       ?.query.get('per_page'),
-  ).toBe('1');
+  ).toBe('20');
   const pulls = app.requests.github.filter(
     (event) => event.path === '/repos/o/r/pulls' && event.query.get('state') === 'all',
   );
@@ -1189,9 +1209,15 @@ test('paginated workflow discovery uses the latest Dependabot run and attributes
 for (const [name, prs, expected] of [
   ['created', [created], 'PR created'],
   ['updated existing PR', [updated], 'PR updated'],
+  ['updated PR merged after the run', [pr(42, before, after, { pushed_at: during })], 'PR updated'],
   ['created and updated', [created, pr(43, before, during)], 'PRs created and updated'],
   ['other author', [pr(42, during, during, { user: { login: 'someone' } })], 'no PR created'],
   ['activity after the run', [pr(42, after), pr(43, before, after)], 'no PR created'],
+  [
+    'touched during the run without a push',
+    [pr(43, before, during, { pushed_at: before })],
+    'no PR created',
+  ],
   ['no updates', [], 'no PR created'],
 ] as const) {
   test(`dependency PR evidence: ${name}`, async ({ observatory }) => {
@@ -1211,6 +1237,39 @@ for (const [name, prs, expected] of [
     }
   });
 }
+
+test('sibling Dependabot runs from one schedule form a single logical update', async ({
+  observatory,
+}) => {
+  const run = (id: number, conclusion: string, started: string, updated_at: string) => ({
+    id,
+    status: 'completed',
+    conclusion,
+    display_title: `ecosystem ${id} - Update #${id}`,
+    html_url: `https://github.com/o/r/actions/runs/${id}`,
+    created_at: started,
+    run_started_at: started,
+    updated_at,
+  });
+  const app = await observatory({
+    github: dependencyHandler({
+      runs: [
+        run(9, 'success', '2026-10-01T10:00:20Z', '2026-10-01T10:01:00Z'),
+        run(8, 'failure', '2026-10-01T09:58:00Z', '2026-10-01T10:10:00Z'),
+        run(6, 'failure', '2026-09-24T10:00:00Z', '2026-09-24T10:10:00Z'),
+      ],
+      prs: [created],
+    }),
+  });
+  const update = (await app.snapshot()).apps[0].repositoryData?.dependencyUpdate;
+  expect(update?.run).toMatchObject({
+    status: 'failure',
+    url: 'https://github.com/o/r/actions/runs/9',
+    updatedAt: '2026-10-01T10:10:00Z',
+  });
+  expect(update?.outcome).toBe('PR created');
+  expect(update?.mrs.map((item) => item.number)).toEqual([42]);
+});
 
 test('created and updated PRs are both linked in the UI', async ({ observatory, page }) => {
   const app = await observatory({

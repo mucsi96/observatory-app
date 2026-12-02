@@ -64,13 +64,13 @@ fixture data for visual review, not production signals or pixel baselines.
 
 There is no database or persistent application state to migrate. Runtime variables:
 
-| Variable | Contract |
-| --- | --- |
-| `CONFIG_FILE` | Inventory JSON; defaults to `config.json` |
-| `OIDC_ISSUER`, `API_CLIENT_ID` | Required issuer and API audience |
-| `LISTEN_ADDR` | Defaults to `127.0.0.1:8080` |
-| `GITHUB_TOKEN_FILE` | Optional server-side token file, takes precedence over `GITHUB_TOKEN` |
-| `GITHUB_API_URL`, `GITHUB_CA_FILE` | Optional HTTPS API endpoint/custom trust; default `https://api.github.com` |
+| Variable                                                            | Contract                                                                          |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `CONFIG_FILE`                                                       | Inventory JSON; defaults to `config.json`                                         |
+| `OIDC_ISSUER`, `API_CLIENT_ID`                                      | Required issuer and API audience                                                  |
+| `LISTEN_ADDR`                                                       | Defaults to `127.0.0.1:8080`                                                      |
+| `GITHUB_TOKEN_FILE`                                                 | Optional server-side token file, takes precedence over `GITHUB_TOKEN`             |
+| `GITHUB_API_URL`, `GITHUB_CA_FILE`                                  | Optional HTTPS API endpoint/custom trust; default `https://api.github.com`        |
 | `KUBERNETES_API_URL`, `KUBERNETES_CA_FILE`, `KUBERNETES_TOKEN_FILE` | Optional HTTPS endpoint/trust/token; defaults to in-cluster service-account files |
 
 Upstream redirects are disabled except a single validated HTTPS log-storage
@@ -123,9 +123,15 @@ for either or both components.
   issues are authored by that token's account, not a browser GitHub login.
 - **Dependency update:** discovers the Dependabot Updates dynamic workflow
   (`dynamic/dependabot/dependabot-updates`) separately from delivery history and
-  reports its latest run. Links come only from `dependabot[bot]` PRs opened
-  ("created") or updated ("updated") between the run's start and its last update,
-  including closed and merged PRs; PR paging stops at PRs older than the run. No
+  reports its latest batch: one schedule starts a run per ecosystem/directory
+  within seconds, so runs created within 10 minutes of the latest one are
+  combined (worst or pending status, earliest start to latest end, linked to the
+  latest run). Links come only from `dependabot[bot]` PRs opened
+  ("created") in that batch window, or existing ones
+  Dependabot pushed to during it ("updated", confirmed from the PR's issue
+  timeline force-push/commit history, so later merges or edits keep the
+  attribution), including closed and merged PRs; PR paging stops at PRs not
+  updated since the batch started. No
   affected PR is a review signal even after a green run; unavailable data is
   unverified, never proof of success. Credentials and upstream response bodies
   stay private.
