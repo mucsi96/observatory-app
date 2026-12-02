@@ -34,6 +34,7 @@ func TestDependencyRunEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, status, failPath, outcome, startedAt string
 		prs, runs                                  []string
+		runPages                                   [][]string
 		runStatus, runURL, runUpdated              string
 		want                                       []int
 		noRun, noWorkflow, paginate, fail          bool
@@ -65,6 +66,19 @@ func TestDependencyRunEvidence(t *testing.T) {
 			batchRun(9, "completed", "failure", "2026-10-01T10:00:20Z", "2026-10-01T10:01:00Z"),
 			batchRun(8, "in_progress", "", "2026-10-01T10:00:15Z", "2026-10-01T10:00:50Z"),
 		}, outcome: "pending", runStatus: "in_progress"},
+		{name: "batch larger than one page includes later pages", runPages: [][]string{
+			func() []string {
+				runs := make([]string, 20)
+				for i := range runs {
+					runs[i] = batchRun(100-i, "completed", "success", "2026-10-01T10:00:30Z", "2026-10-01T10:01:00Z")
+				}
+				return runs
+			}(),
+			{
+				batchRun(50, "completed", "failure", "2026-10-01T10:00:10Z", "2026-10-01T10:10:00Z"),
+				batchRun(6, "completed", "success", "2026-09-24T10:00:00Z", "2026-09-24T10:10:00Z"),
+			},
+		}, prs: []string{dependabotPR(42, bot, during, during, true)}, outcome: "PR created", want: []int{42}, runStatus: "failure", runURL: "https://github.com/o/r/actions/runs/100", runUpdated: "2026-10-01T10:10:00Z"},
 		{name: "running", status: "in_progress", outcome: "pending"},
 		{name: "no runs never falls back to old PR", noRun: true, outcome: "unknown"},
 		{name: "no workflow", noWorkflow: true, outcome: "unknown"},
@@ -91,6 +105,17 @@ func TestDependencyRunEvidence(t *testing.T) {
 						fmt.Fprintf(w, `{"workflows":[%s]}`, dependabotWorkflow)
 					}
 				case "/repos/o/r/actions/workflows/12/runs":
+					if tc.runPages != nil {
+						page := 0
+						fmt.Sscan(r.URL.Query().Get("page"), &page)
+						if page < 1 || page > len(tc.runPages) {
+							t.Errorf("paged past the batch boundary: %s", r.URL.RawQuery)
+							fmt.Fprint(w, `{"workflow_runs":[]}`)
+							return
+						}
+						fmt.Fprintf(w, `{"workflow_runs":[%s]}`, strings.Join(tc.runPages[page-1], ","))
+						return
+					}
 					if tc.runs != nil {
 						fmt.Fprintf(w, `{"workflow_runs":[%s]}`, strings.Join(tc.runs, ","))
 						return
