@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { strToU8, zipSync } from 'fflate';
 import {
   test,
   expect,
@@ -11,12 +10,27 @@ import {
   type UpstreamRequest,
 } from './fixtures/observatory';
 
-const finished = '2026-10-01T10:10:00Z INFO: Repository finished (repository=o/r)\n';
-const created =
-  '2026-10-01T10:05:00Z INFO: PR created (repository=o/r, branch=renovate/all)\n2026-10-01T10:05:00Z        "pr": 42,\n';
-const updated =
-  '2026-10-19T04:26:37.1874736Z DEBUG: PR updated...prNo: 42 (repository=o/r, branch=renovate/all)\n2026-10-19T04:26:37.1876455Z INFO: PR updated (repository=o/r, branch=renovate/all)\n2026-10-19T04:26:37.1877000Z        "pr": 42,\n';
-const logLimit = 16 * 1024 * 1024;
+const before = '2026-09-24T10:00:00Z';
+const during = '2026-10-01T10:05:00Z';
+const after = '2026-10-01T12:00:00Z';
+const pr = (
+  number: number,
+  created_at: string,
+  updated_at = created_at,
+  extra: Record<string, unknown> = {},
+) => ({
+  number,
+  title: 'Update dependencies',
+  state: 'closed',
+  merged_at: '2026-10-01T11:00:00Z',
+  html_url: `https://github.com/o/r/pull/${number}`,
+  created_at,
+  updated_at,
+  user: { login: 'dependabot[bot]' },
+  ...extra,
+});
+const created = pr(42, during);
+const updated = pr(42, before, during);
 
 for (const sameRun of [true, false]) {
   test(`deployment failure survives a ${sameRun ? 'same-run retry' : 'new delivery run'} until success`, async ({
@@ -441,17 +455,13 @@ test('repository-only GitHub failures remain visible and need attention', async 
   await page.getByRole('combobox', { name: 'Filter applications' }).selectOption('attention');
   await expect(page.getByRole('button', { name: 'p07', exact: true })).toBeVisible();
 });
-const archive = (...logs: string[]) =>
-  zipSync(Object.fromEntries(logs.map((log, index) => [`${index}_job.txt`, strToU8(log)])));
-
 function dependencyHandler(
   options: {
-    logs?: string;
+    prs?: ReturnType<typeof pr>[];
     status?: string;
-    logStatus?: number;
+    pullStatus?: number;
     noWorkflow?: boolean;
     noRun?: boolean;
-    download?: (request: UpstreamRequest) => ReturnType<Handler>;
   } = {},
 ): Handler {
   return (request) => {
@@ -460,7 +470,13 @@ function dependencyHandler(
         json: {
           workflows: options.noWorkflow
             ? []
-            : [{ id: 12, path: '.github/workflows/update_dependencies.yml' }],
+            : [
+                {
+                  id: 12,
+                  name: 'Dependabot Updates',
+                  path: 'dynamic/dependabot/dependabot-updates',
+                },
+              ],
         },
       };
     }
@@ -472,28 +488,20 @@ function dependencyHandler(
             : [
                 {
                   id: 7,
-                  run_attempt: 2,
                   status: options.status ?? 'completed',
                   conclusion: 'success',
                   html_url: 'https://github.com/o/r/actions/runs/7',
+                  created_at: '2026-10-01T10:00:00Z',
+                  run_started_at: '2026-10-01T10:00:00Z',
                   updated_at: '2026-10-01T10:10:00Z',
                 },
               ],
         },
       };
     }
-    if (request.path === '/repos/o/r/actions/runs/7/attempts/2/logs') {
-      return (
-        options.download?.(request) ?? {
-          status: options.logStatus ?? 200,
-          body: archive(options.logs ?? finished),
-        }
-      );
-    }
-    if (request.path === '/repos/o/r/pulls/42') {
-      return {
-        json: { title: 'Update dependencies', state: 'closed', merged_at: '2026-10-01T11:00:00Z' },
-      };
+    if (request.path === '/repos/o/r/pulls' && request.query.get('state') === 'all') {
+      if (options.pullStatus) return { status: options.pullStatus };
+      return { json: [...(options.prs ?? []), pr(1, before)] };
     }
     return defaultGitHub(request);
   };
@@ -664,7 +672,7 @@ test('paginated PRs and checks combine with legacy statuses and only the deliver
   expect(repo.mrs[0].draft).toBe(true);
   expect(repo.deployment?.status).toBe('failure');
   expect(app.requests.github.find((event) => event.path === '/search/issues')?.query.get('q')).toBe(
-    'repo:o/r is:open is:issue NOT "Dependency Dashboard" in:title',
+    'repo:o/r is:open is:issue',
   );
   expect(app.requests.github.some((event) => event.path.includes('/actions/runs/2/jobs'))).toBe(
     false,
@@ -925,7 +933,7 @@ test('stack collection errors keep detected components, health, and dependency s
   observatory,
   page,
 }) => {
-  const handler = dependencyHandler({ logs: created + finished });
+  const handler = dependencyHandler({ prs: [created] });
   const packageSha = 'a'.repeat(40);
   let release!: () => void;
   const dependencyCollected = new Promise<void>((resolve) => {
@@ -948,7 +956,7 @@ test('stack collection errors keep detected components, health, and dependency s
         await dependencyCollected;
         return { status: 403 };
       }
-      if (event.path === '/repos/o/r/pulls/42') release();
+      if (event.path === '/repos/o/r/pulls' && event.query.get('state') === 'all') release();
       return handler(event);
     },
   });
@@ -1116,14 +1124,16 @@ test('initial collection returns 503, polling reads cache, and refresh collects 
   expect(app.requests.github.length + app.requests.kubernetes.length).toBeGreaterThan(calls);
 });
 
-test('paginated workflow discovery uses the latest attempt and never forwards credentials to HTTPS log storage', async ({
+test('paginated workflow discovery uses the latest Dependabot run and attributes PRs from its window', async ({
   observatory,
 }) => {
   const handler = dependencyHandler({
-    download: (event) => ({
-      status: 302,
-      headers: { Location: `${event.logsUrl}/logs?signed=private` },
-    }),
+    prs: [
+      pr(44, after),
+      created,
+      pr(43, before, during, { state: 'open', merged_at: null }),
+      pr(45, during, during, { user: { login: 'someone' } }),
+    ],
   });
   const app = await observatory({
     github: (event) => {
@@ -1138,89 +1148,60 @@ test('paginated workflow discovery uses the latest attempt and never forwards cr
         };
       return handler(event);
     },
-    logs: () => ({
-      body: archive(
-        created + finished,
-        created.replace('42', '43') + created.replace('repository=o/r', 'repository=other/r'),
-      ),
-    }),
   });
-  // Include a second created PR in a separate log file and preserve closed/merged state.
-  // A missing lookup stays explicitly unverified while retaining the run and first PR.
   const update = (await app.snapshot()).apps[0].repositoryData?.dependencyUpdate;
   expect(update?.run?.status).toBe('success');
-  expect(update?.mrs[0]).toMatchObject({
-    number: 42,
-    state: 'merged',
-    url: 'https://github.com/o/r/pull/42',
-  });
-  expect(update?.error).toContain('HTTP 404');
-  expect(update?.outcome).toBe('unknown');
-  expect(app.requests.logs).toHaveLength(1);
-  expect(app.requests.logs[0].authorization).toBeUndefined();
-  expect(app.requests.logs[0].query.get('signed')).toBe('private');
-  expect(
-    app.requests.github.some((event) => event.path === '/repos/o/r/actions/runs/7/attempts/2/logs'),
-  ).toBe(true);
+  expect(update?.outcome).toBe('PRs created and updated');
+  expect(update?.error).toBeUndefined();
+  expect(update?.mrs).toEqual([
+    {
+      number: 42,
+      title: 'Update dependencies',
+      state: 'merged',
+      url: 'https://github.com/o/r/pull/42',
+    },
+    {
+      number: 43,
+      title: 'Update dependencies',
+      state: 'open',
+      url: 'https://github.com/o/r/pull/43',
+    },
+  ]);
   expect(
     app.requests.github
       .find((event) => event.path === '/repos/o/r/actions/workflows/12/runs')
       ?.query.get('per_page'),
   ).toBe('1');
-  expect(JSON.stringify(update)).not.toMatch(/signed=|private-token|127\.0\.0\.1/);
+  const pulls = app.requests.github.filter(
+    (event) => event.path === '/repos/o/r/pulls' && event.query.get('state') === 'all',
+  );
+  expect(pulls).toHaveLength(1);
+  expect(Object.fromEntries(pulls[0].query)).toMatchObject({
+    sort: 'updated',
+    direction: 'desc',
+    per_page: '100',
+  });
+  expect(app.requests.github.some((event) => event.path.endsWith('/logs'))).toBe(false);
+  expect(app.requests.logs).toHaveLength(0);
+  expect(JSON.stringify(update)).not.toMatch(/private-token|127\.0\.0\.1/);
 });
 
-for (const [name, logs, expected, error] of [
-  ['created', created + finished, 'PR created', false],
-  ['deduplicated', created + created + finished, 'PR created', false],
-  ['updated existing PR', updated + finished, 'PR updated', false],
-  ['deduplicated updates', updated + updated + finished, 'PR updated', false],
-  ['created then updated', created + updated + finished, 'PR created', false],
-  ['updated then created', updated + created + finished, 'PR created', false],
-  [
-    'other repository update',
-    updated.replaceAll('repository=o/r', 'repository=other/r') + finished,
-    'no PR created',
-    false,
-  ],
-  [
-    'incomplete update',
-    '2026-10-19T04:26:37Z INFO: PR updated (repository=o/r)\n' + finished,
-    'unknown',
-    true,
-  ],
-  [
-    'dry runs are not created',
-    created.replace('PR created', 'DRY-RUN: Would create PR') + finished,
-    'no PR created',
-    false,
-  ],
-  [
-    'other repository',
-    created.replace('repository=o/r', 'repository=other/r') + finished,
-    'no PR created',
-    false,
-  ],
-  ['no updates', finished, 'no PR created', false],
-  ['missing completion', created, 'unknown', true],
-  ['unknown format', 'unrecognized log format', 'unknown', true],
-  [
-    'incomplete creation',
-    '2026-10-01T10:05:00Z INFO: PR created (repository=o/r)\n' + finished,
-    'unknown',
-    true,
-  ],
+for (const [name, prs, expected] of [
+  ['created', [created], 'PR created'],
+  ['updated existing PR', [updated], 'PR updated'],
+  ['created and updated', [created, pr(43, before, during)], 'PRs created and updated'],
+  ['other author', [pr(42, during, during, { user: { login: 'someone' } })], 'no PR created'],
+  ['activity after the run', [pr(42, after), pr(43, before, after)], 'no PR created'],
+  ['no updates', [], 'no PR created'],
 ] as const) {
-  test(`dependency creation evidence: ${name}`, async ({ observatory }) => {
-    const app = await observatory({ github: dependencyHandler({ logs }) });
+  test(`dependency PR evidence: ${name}`, async ({ observatory }) => {
+    const app = await observatory({ github: dependencyHandler({ prs: [...prs] }) });
     const signal = (await app.snapshot()).apps[0];
     const update = signal.repositoryData?.dependencyUpdate;
     expect(signal.repositoryData?.issues).toBe(3);
     expect(update?.outcome).toBe(expected);
-    expect(Boolean(update?.error)).toBe(error);
-    expect(update?.mrs).toHaveLength(
-      expected === 'PR created' || expected === 'PR updated' ? 1 : 0,
-    );
+    expect(update?.error).toBeUndefined();
+    expect(update?.mrs).toHaveLength(expected === 'no PR created' ? 0 : prs.length);
     if (expected === 'PR updated') {
       expect(update?.mrs[0]).toMatchObject({
         number: 42,
@@ -1232,12 +1213,13 @@ for (const [name, logs, expected, error] of [
 }
 
 test('created and updated PRs are both linked in the UI', async ({ observatory, page }) => {
-  const handler = dependencyHandler({ logs: created + updated.replaceAll('42', '43') + finished });
   const app = await observatory({
-    github: (event) =>
-      event.path === '/repos/o/r/pulls/43'
-        ? { json: { title: 'Existing dependency PR', state: 'open', merged_at: null } }
-        : handler(event),
+    github: dependencyHandler({
+      prs: [
+        pr(43, before, during, { title: 'Existing dependency PR', state: 'open', merged_at: null }),
+        created,
+      ],
+    }),
   });
   const update = (await app.snapshot()).apps[0].repositoryData?.dependencyUpdate;
   expect(update?.outcome).toBe('PRs created and updated');
@@ -1254,42 +1236,22 @@ for (const [name, options, outcome, hasRun, hasError] of [
   ['running', { status: 'in_progress' }, 'pending', true, false],
   ['no workflow', { noWorkflow: true }, 'unknown', false, false],
   ['no runs', { noRun: true }, 'unknown', false, false],
-  ['expired logs', { logStatus: 410 }, 'unknown', true, true],
+  ['PR listing fails', { pullStatus: 502 }, 'unknown', true, true],
 ] as const) {
   test(`dependency run state: ${name}`, async ({ observatory }) => {
     const app = await observatory({ github: dependencyHandler(options) });
-    const update = (await app.snapshot()).apps[0].repositoryData?.dependencyUpdate;
+    const signal = (await app.snapshot()).apps[0];
+    const update = signal.repositoryData?.dependencyUpdate;
+    expect(signal.repositoryData?.issues).toBe(3);
     expect(update?.outcome).toBe(outcome);
     expect(Boolean(update?.run)).toBe(hasRun);
     expect(Boolean(update?.error)).toBe(hasError);
     if (outcome === 'pending')
-      expect(app.requests.github.some((event) => event.path.endsWith('/logs'))).toBe(false);
-  });
-}
-
-for (const [name, download] of [
-  [
-    'insecure redirect',
-    () => ({ status: 302, headers: { Location: 'http://example.com/private' } }),
-  ],
-  [
-    'redirect credentials',
-    () => ({ status: 302, headers: { Location: 'https://secret@example.com/private' } }),
-  ],
-  ['oversized download', () => ({ body: new Uint8Array(logLimit + 1) })],
-  ['oversized decompression', () => ({ body: archive('x'.repeat(logLimit + 1)) })],
-  [
-    'cumulative archive budget',
-    () => ({ body: archive('x'.repeat(logLimit / 2 + 1), 'x'.repeat(logLimit / 2 + 1)) }),
-  ],
-] as const) {
-  test(`dependency logs reject ${name}`, async ({ observatory }) => {
-    const app = await observatory({ github: dependencyHandler({ download }) });
-    const signal = (await app.snapshot()).apps[0];
-    expect(signal.repositoryData?.issues).toBe(3);
-    expect(signal.repositoryData?.dependencyUpdate?.outcome).toBe('unknown');
-    expect(signal.repositoryData?.dependencyUpdate?.error).toBeTruthy();
-    expect(JSON.stringify(signal)).not.toMatch(/secret|private-token|example\.com\/private/);
+      expect(
+        app.requests.github.some(
+          (event) => event.path === '/repos/o/r/pulls' && event.query.get('state') === 'all',
+        ),
+      ).toBe(false);
   });
 }
 

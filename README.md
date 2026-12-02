@@ -53,8 +53,8 @@ fixture data for visual review, not production signals or pixel baselines.
 ## Architecture and configuration
 
 - `main.go`: inventory, bounded concurrent collection, shared snapshots and HTTP lifecycle.
-- `github.go`, `dependencies.go`, `dependency_logs.go`, `stack.go`: repository
-  signals, attempt-specific Renovate evidence, and cached technology detection.
+- `github.go`, `dependencies.go`, `stack.go`: repository signals, Dependabot
+  run evidence, and cached technology detection.
 - `kubernetes.go`: workload readiness and projected service-account token reads.
 - `auth.go`, `issues.go`: independent JWT authorization and issue submission.
 - `frontend/web/`: vanilla dashboard with feature backports; `react-layout.css`
@@ -115,19 +115,20 @@ for either or both components.
   status icons. Checks and legacy statuses are combined; failure wins over running.
   Missing checks and unknown checks are distinct from success. A denied Checks API
   leaves PR checks unknown without hiding other repository signals.
-- **Issues:** open issues excluding PRs and Renovate's Dependency Dashboard.
+- **Issues:** open issues excluding PRs.
   Add issue works even when collection is unavailable. The dialog preserves drafts
   on errors, prevents duplicate submissions/dismissal while pending, and shows the
   created issue link. Requests are not automatically retried. The dedicated server
   GitHub token needs Issues write access and issues enabled on each repository;
   issues are authored by that token's account, not a browser GitHub login.
-- **Dependency update:** discovers the weekly `update_dependencies.yml` separately
-  from delivery history. Links come only from explicit repository-scoped Renovate
-  `PR created`/`PR updated` events in the latest run attempt's logs, including closed
-  and merged PRs. A repository-finished event is required. No affected PR is a
-  review signal even after a green run; unavailable/incomplete logs are unverified,
-  never proof of success. Downloads and total uncompressed content are limited to
-  16 MiB. Logs, signed URLs, credentials and upstream response bodies stay private.
+- **Dependency update:** discovers the Dependabot Updates dynamic workflow
+  (`dynamic/dependabot/dependabot-updates`) separately from delivery history and
+  reports its latest run. Links come only from `dependabot[bot]` PRs opened
+  ("created") or updated ("updated") between the run's start and its last update,
+  including closed and merged PRs; PR paging stops at PRs older than the run. No
+  affected PR is a review signal even after a green run; unavailable data is
+  unverified, never proof of success. Credentials and upstream response bodies
+  stay private.
 
 The collector handles four apps concurrently, with independent Kubernetes,
 repository and technology signals, request timeouts and a 50-second collection
@@ -161,7 +162,7 @@ client-<number>: client-static.tar.gz
 `get-next-version` publishes only changed components and forwards exact versions,
 including unchanged ones. Releases target the build commit. The server package
 must be public for anonymous pulls. Publication/rollout are serialized.
-`Update dependencies` uses Go/Node and Renovate to propose grouped updates weekly.
+Dependabot (`.github/dependabot.yml`) proposes one grouped weekly `dependencies` PR.
 
 After both publication jobs succeed on `main`, Azure OIDC, kubelogin and Twingate
 deploy the tested artifact and image. Pull requests never deploy; manual runs
