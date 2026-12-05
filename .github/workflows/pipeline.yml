@@ -19,8 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.27.3'
           cache: false
@@ -59,7 +59,7 @@ jobs:
       - run: npm run test:e2e
         working-directory: frontend
       - name: Upload tested static client
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: client-static
           path: frontend/dist
@@ -73,18 +73,18 @@ jobs:
         run: npm run screenshots
       - name: Upload dashboard screenshots
         if: always() && steps.screenshots.outcome != 'skipped'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: dashboard-screenshots
           path: frontend/test-results/screenshots
           if-no-files-found: error
           retention-days: 30
       - run: bash -n scripts/deploy.sh
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         if: github.event_name == 'pull_request'
       - name: Verify production image
         if: github.event_name == 'pull_request'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: false
@@ -96,7 +96,7 @@ jobs:
         env:
           OBSERVATORY_CONTAINER_IMAGE: observatory:test
         run: npm run test:e2e
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: browser-test-results
@@ -113,7 +113,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: version
@@ -122,15 +122,15 @@ jobs:
           prefix: server
           src: .
           ignore: frontend docs .github README.md AGENTS.md scripts
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         if: steps.version.outputs.hasNextVersion == 'true'
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         if: steps.version.outputs.hasNextVersion == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         if: steps.version.outputs.hasNextVersion == 'true'
         with:
           context: .
@@ -152,7 +152,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: version
@@ -160,7 +160,7 @@ jobs:
         with:
           prefix: client
           src: frontend
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           name: client-static
           path: client-static
@@ -183,11 +183,11 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
         with:
           node-version: '26'
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           name: client-static
           path: client-static
@@ -205,7 +205,7 @@ jobs:
           node frontend/scripts/static-client.mjs client-static client-publish "$(jq -er '.assets_base_url' <<< "$storage")"
           echo "account=$(jq -er '.account_name' <<< "$storage")" >> "$GITHUB_OUTPUT"
       - name: Publish assets before index
-        uses: azure/cli@v2
+        uses: azure/cli@v3
         env:
           STORAGE_ACCOUNT: ${{ steps.client.outputs.account }}
         with:
