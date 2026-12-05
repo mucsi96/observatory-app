@@ -32,6 +32,14 @@ const dependabotBatchWindow = 10 * time.Minute
 // Higher ranks are worse; unlisted non-success conclusions rank just above success.
 var dependabotConclusionRank = []string{"success", "skipped", "neutral", "", "stale", "cancelled", "action_required", "timed_out", "startup_failure", "failure"}
 
+type dependabotRun struct {
+	Status, Conclusion string
+	HTMLURL            string `json:"html_url"`
+	CreatedAt          string `json:"created_at"`
+	RunStartedAt       string `json:"run_started_at"`
+	UpdatedAt          string `json:"updated_at"`
+}
+
 func conclusionRank(conclusion string) int {
 	for i, c := range dependabotConclusionRank {
 		if c == conclusion {
@@ -68,28 +76,40 @@ func (d *Dashboard) dependencyUpdate(ctx context.Context, repo string) (*Depende
 	if workflowID == 0 {
 		return result, nil
 	}
-	var data struct {
-		Runs []struct {
-			Status, Conclusion string
-			HTMLURL            string `json:"html_url"`
-			CreatedAt          string `json:"created_at"`
-			RunStartedAt       string `json:"run_started_at"`
-			UpdatedAt          string `json:"updated_at"`
-		} `json:"workflow_runs"`
-	}
-	if err := getJSON(ctx, d.github, fmt.Sprintf("%s/actions/workflows/%d/runs?per_page=%d", base, workflowID, dependabotRunPage), d.githubToken, &data); err != nil {
-		return result, err
-	}
-	if len(data.Runs) == 0 {
-		return result, nil
-	}
+	var data struct{ Runs []dependabotRun }
 	// One schedule starts a separate run per ecosystem/directory (plus
 	// follow-ups) within seconds, so runs created within dependabotBatchWindow
 	// of the latest one form a single logical update: worst status, earliest
-	// start to latest end, linked through the latest run.
-	latest, err := time.Parse(time.RFC3339, data.Runs[0].CreatedAt)
-	if err != nil {
-		return result, fmt.Errorf("dependency run start unavailable")
+	// start to latest end, linked through the latest run. Page until the batch
+	// boundary so large batches are never truncated.
+	var latest time.Time
+	for page := 1; ; page++ {
+		var batch struct {
+			Runs []dependabotRun `json:"workflow_runs"`
+		}
+		if err := getJSON(ctx, d.github, fmt.Sprintf("%s/actions/workflows/%d/runs?per_page=%d&page=%d", base, workflowID, dependabotRunPage, page), d.githubToken, &batch); err != nil {
+			return result, err
+		}
+		if len(batch.Runs) == 0 {
+			break
+		}
+		if page == 1 {
+			var err error
+			if latest, err = time.Parse(time.RFC3339, batch.Runs[0].CreatedAt); err != nil {
+				return result, fmt.Errorf("dependency run start unavailable")
+			}
+		}
+		data.Runs = append(data.Runs, batch.Runs...)
+		last, err := time.Parse(time.RFC3339, batch.Runs[len(batch.Runs)-1].CreatedAt)
+		if err != nil {
+			return result, fmt.Errorf("dependency run start unavailable")
+		}
+		if len(batch.Runs) < dependabotRunPage || latest.Sub(last) > dependabotBatchWindow {
+			break
+		}
+	}
+	if len(data.Runs) == 0 {
+		return result, nil
 	}
 	var start, end time.Time
 	status, rank, pending := "success", 0, false

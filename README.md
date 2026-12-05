@@ -126,7 +126,7 @@ for either or both components.
   reports its latest batch: one schedule starts a run per ecosystem/directory
   within seconds, so runs created within 10 minutes of the latest one are
   combined (worst or pending status, earliest start to latest end, linked to the
-  latest run). Links come only from `dependabot[bot]` PRs opened
+  latest run; run pages are followed to the batch boundary). Links come only from `dependabot[bot]` PRs opened
   ("created") in that batch window, or existing ones
   Dependabot pushed to during it ("updated", confirmed from the PR's issue
   timeline force-push/commit history, so later merges or edits keep the
