@@ -131,10 +131,16 @@ for either or both components.
   Dependabot pushed to during it ("updated", confirmed from the PR's issue
   timeline force-push/commit history, so later merges or edits keep the
   attribution), including closed and merged PRs; PR paging stops at PRs not
-  updated since the batch started. No
-  affected PR is a review signal even after a green run; unavailable data is
-  unverified, never proof of success. Credentials and upstream response bodies
-  stay private.
+  updated since the batch started. The window extends 2 minutes past the
+  batch's last run update, because Dependabot opens PRs just after its job
+  reports completion, but never into a newer batch. Merging, commenting on or
+  rebasing a Dependabot PR starts a follow-up batch that usually changes
+  nothing. So when the latest batch changed no PR, up to 10 earlier batches are
+  checked, and the most recent PR activity is shown with a link to its
+  (`activityRun`) batch. The run status always reflects the latest batch. No
+  affected PR across that lookback is a review signal even after a green run;
+  unavailable data is unverified, never proof of success. Credentials and
+  upstream response bodies stay private.
 
 The collector handles four apps concurrently, with independent Kubernetes,
 repository and technology signals, request timeouts and a 50-second collection

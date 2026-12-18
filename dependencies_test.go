@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 const dependabotWorkflow = `{"id":12,"path":"dynamic/dependabot/dependabot-updates","name":"Dependabot Updates"}`
@@ -24,6 +25,19 @@ func batchRun(id int, status, conclusion, started, updated string) string {
 	return fmt.Sprintf(`{"id":%d,"status":%q,"conclusion":%q,"html_url":"https://github.com/o/r/actions/runs/%d","created_at":%q,"run_started_at":%q,"updated_at":%q}`, id, status, conclusion, id, started, started, updated)
 }
 
+// weeklyRunDay is the start of the i-th single-run weekly batch, newest first.
+func weeklyRunDay(i int) string {
+	return time.Date(2026, 10, 28, 10, 0, 0, 0, time.UTC).AddDate(0, 0, -7*i).Format(time.RFC3339)
+}
+
+func weeklyRuns(n int) []string {
+	runs := []string{}
+	for i := 0; i < n; i++ {
+		runs = append(runs, batchRun(100-i, "completed", "success", weeklyRunDay(i), weeklyRunDay(i)))
+	}
+	return runs
+}
+
 func TestDependencyRunEvidence(t *testing.T) {
 	const (
 		before = "2026-09-24T10:00:00Z"
@@ -35,7 +49,7 @@ func TestDependencyRunEvidence(t *testing.T) {
 		name, status, failPath, outcome, startedAt string
 		prs, runs                                  []string
 		runPages                                   [][]string
-		runStatus, runURL, runUpdated              string
+		runStatus, runURL, runUpdated, activityURL string
 		want                                       []int
 		noRun, noWorkflow, paginate, fail          bool
 	}{
@@ -61,7 +75,22 @@ func TestDependencyRunEvidence(t *testing.T) {
 		{name: "batch window stops at previous schedule", runs: []string{
 			batchRun(9, "completed", "success", "2026-10-01T10:08:00Z", "2026-10-01T10:09:00Z"),
 			batchRun(6, "completed", "failure", "2026-10-01T09:30:00Z", "2026-10-01T10:06:00Z"),
-		}, prs: []string{dependabotPR(42, bot, during, during, true)}, outcome: "no PR created", runStatus: "success"},
+		}, prs: []string{dependabotPR(42, bot, during, during, true)}, outcome: "PR created", want: []int{42}, runStatus: "success", runURL: "https://github.com/o/r/actions/runs/9", activityURL: "https://github.com/o/r/actions/runs/6"},
+		// Real timings: merging a Dependabot PR starts a follow-up batch that changes
+		// nothing; the PR comes from the scheduled batch before it.
+		{name: "follow-up batch after merge keeps earlier PR activity", runs: []string{
+			batchRun(9, "completed", "success", "2026-10-01T10:12:27Z", "2026-10-01T10:13:36Z"),
+			batchRun(8, "completed", "success", "2026-10-01T10:12:27Z", "2026-10-01T10:13:07Z"),
+			batchRun(7, "completed", "success", "2026-10-01T09:52:59Z", "2026-10-01T09:58:03Z"),
+		}, prs: []string{dependabotPR(42, bot, "2026-10-01T09:58:04Z", "2026-10-01T10:30:51Z", true)}, outcome: "PR created", want: []int{42}, runStatus: "success", runURL: "https://github.com/o/r/actions/runs/9", runUpdated: "2026-10-01T10:13:36Z", activityURL: "https://github.com/o/r/actions/runs/7"},
+		{name: "PR opened just after the run reports completion", prs: []string{dependabotPR(42, bot, "2026-10-01T10:10:01Z", "2026-10-01T10:10:01Z", true)}, outcome: "PR created", want: []int{42}},
+		{name: "PR opened well after the run ignored", prs: []string{dependabotPR(42, bot, "2026-10-01T10:12:01Z", "2026-10-01T10:12:01Z", false)}, outcome: "no PR created"},
+		{name: "lookback includes the tenth earlier batch", runs: weeklyRuns(dependabotMaxEarlierBatches + 2), prs: []string{dependabotPR(42, bot, weeklyRunDay(dependabotMaxEarlierBatches), weeklyRunDay(dependabotMaxEarlierBatches), true)}, outcome: "PR created", want: []int{42}, activityURL: fmt.Sprintf("https://github.com/o/r/actions/runs/%d", 100-dependabotMaxEarlierBatches)},
+		{name: "lookback is bounded", runs: weeklyRuns(dependabotMaxEarlierBatches + 2), prs: []string{dependabotPR(42, bot, weeklyRunDay(dependabotMaxEarlierBatches+1), weeklyRunDay(dependabotMaxEarlierBatches+1), true)}, outcome: "no PR created"},
+		{name: "pending latest batch does not look back", runs: []string{
+			batchRun(9, "in_progress", "", "2026-10-01T10:12:27Z", "2026-10-01T10:13:36Z"),
+			batchRun(7, "completed", "success", "2026-10-01T09:52:59Z", "2026-10-01T09:58:03Z"),
+		}, outcome: "pending", runStatus: "in_progress"},
 		{name: "pending sibling keeps batch pending", runs: []string{
 			batchRun(9, "completed", "failure", "2026-10-01T10:00:20Z", "2026-10-01T10:01:00Z"),
 			batchRun(8, "in_progress", "", "2026-10-01T10:00:15Z", "2026-10-01T10:00:50Z"),
@@ -169,6 +198,9 @@ func TestDependencyRunEvidence(t *testing.T) {
 			}
 			if tc.runStatus != "" && (update.Run.Status != tc.runStatus || (tc.runURL != "" && update.Run.URL != tc.runURL) || (tc.runUpdated != "" && update.Run.UpdatedAt != tc.runUpdated)) {
 				t.Fatalf("wrong batch run: %+v", update.Run)
+			}
+			if tc.activityURL == "" && update.ActivityRun != nil || tc.activityURL != "" && (update.ActivityRun == nil || update.ActivityRun.URL != tc.activityURL) {
+				t.Fatalf("wrong activity run: %+v", update.ActivityRun)
 			}
 			if pullPages > 1 {
 				t.Fatalf("paged past PRs older than the run: %d", pullPages)

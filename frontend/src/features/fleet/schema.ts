@@ -4,6 +4,7 @@ const runSchema = z.object({ status: z.string(), url: z.string(), updatedAt: z.s
 
 export const dependencyUpdateSchema = z.object({
   run: runSchema.nullable(),
+  activityRun: runSchema.optional(),
   mrs: z.array(
     z.object({ number: z.number(), title: z.string(), url: z.string(), state: z.string() }),
   ),

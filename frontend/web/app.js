@@ -89,7 +89,9 @@ function dependencyStatus(update) {
         ? '<span class="sub">Awaiting run result</span>'
         : update.outcome === 'no PR created'
           ? '<span class="badge pending">No PR created or updated by this run</span>'
-          : `<span class="sub">${labels[update.outcome] || 'PRs created by this run:'}</span>`;
+          : update.activityRun
+            ? `<span class="sub">Latest run changed no PR. Earlier ${link(update.activityRun.url, 'run ↗')} (${escapeHTML(age(update.activityRun.updatedAt))}):</span>`
+            : `<span class="sub">${labels[update.outcome] || 'PRs created by this run:'}</span>`;
   return `${run ? `Workflow: ${badge(run.status)} ${link(run.url, 'Run ↗')}<span class="sub">${escapeHTML(age(run.updatedAt))}</span>` : `<span class="sub">${update.error ? 'Unknown' : 'No dependency update runs'}</span>`}${evidence}${update.error ? '<span class="sub">Some dependency signals unavailable</span>' : ''}${(update.mrs || []).map((mr) => `<span class="sub">${link(mr.url, `#${mr.number} ${mr.title}`)} (${escapeHTML(mr.state)})</span>`).join('')}`;
 }
 
