@@ -39,7 +39,7 @@ const dependabotAttributionSlack = 2 * time.Minute
 // Merging a Dependabot PR, commenting on it or pushing to the default branch
 // starts follow-up batches that usually change nothing. Look back over a
 // bounded number of earlier batches for the latest one that did change a PR.
-const dependabotMaxBatches = 10
+const dependabotMaxEarlierBatches = 10
 const dependabotMaxRunPages = 10
 
 // Higher ranks are worse; unlisted non-success conclusions rank just above success.
@@ -230,7 +230,8 @@ func (d *Dashboard) dependencyUpdate(ctx context.Context, repo string) (*Depende
 	var latest *dependabotBatch
 	newer := time.Time{}
 	offset := 0
-	for i := 0; i < dependabotMaxBatches; i++ {
+	// The latest batch plus up to dependabotMaxEarlierBatches earlier ones.
+	for i := 0; i <= dependabotMaxEarlierBatches; i++ {
 		if i > 0 && runPage >= dependabotMaxRunPages {
 			break
 		}
