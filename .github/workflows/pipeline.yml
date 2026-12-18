@@ -24,7 +24,7 @@ jobs:
         with:
           go-version: '1.27.3'
           cache: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: '26'
           cache: npm
@@ -136,7 +136,7 @@ jobs:
           context: .
           push: true
           tags: ghcr.io/${{ github.repository }}-server:${{ steps.version.outputs.version }}
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         if: steps.version.outputs.hasNextVersion == 'true'
         with:
           tag_name: ${{ steps.version.outputs.tag }}
@@ -166,7 +166,7 @@ jobs:
           path: client-static
       - name: Package static client
         run: tar -czf client-static.tar.gz -C client-static .
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         if: steps.version.outputs.hasNextVersion == 'true'
         with:
           tag_name: ${{ steps.version.outputs.tag }}
@@ -184,7 +184,7 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: '26'
       - uses: actions/download-artifact@v8
