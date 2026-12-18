@@ -1271,6 +1271,45 @@ test('sibling Dependabot runs from one schedule form a single logical update', a
   expect(update?.mrs.map((item) => item.number)).toEqual([42]);
 });
 
+test('a follow-up batch after a merge keeps the earlier batch PR activity', async ({
+  observatory,
+  page,
+}) => {
+  const run = (id: number, started: string, updated_at: string) => ({
+    id,
+    status: 'completed',
+    conclusion: 'success',
+    html_url: `https://github.com/o/r/actions/runs/${id}`,
+    created_at: started,
+    run_started_at: started,
+    updated_at,
+  });
+  const app = await observatory({
+    github: dependencyHandler({
+      runs: [
+        run(9, '2026-10-01T10:12:27Z', '2026-10-01T10:13:36Z'),
+        run(7, '2026-10-01T09:52:59Z', '2026-10-01T09:58:03Z'),
+      ],
+      // Dependabot opens the PR a second after its run reports completion.
+      prs: [pr(42, '2026-10-01T09:58:04Z', '2026-10-01T10:30:51Z')],
+    }),
+  });
+  const update = (await app.snapshot()).apps[0].repositoryData?.dependencyUpdate;
+  expect(update?.run?.url).toBe('https://github.com/o/r/actions/runs/9');
+  expect(update?.activityRun?.url).toBe('https://github.com/o/r/actions/runs/7');
+  expect(update?.outcome).toBe('PR created');
+  expect(update?.mrs.map((item) => item.number)).toEqual([42]);
+  await page.goto(app.url);
+  await expect(page.getByText(/Latest run changed no PR\. Earlier/)).toBeVisible();
+  await expect(page.getByRole('link', { name: 'run ↗', exact: true })).toHaveAttribute(
+    'href',
+    'https://github.com/o/r/actions/runs/7',
+  );
+  await expect(page.getByText('No PR created or updated by this run')).toHaveCount(0);
+  await page.getByRole('combobox', { name: 'Filter applications' }).selectOption('attention');
+  await expect(page.getByRole('button', { name: 'app', exact: true })).toHaveCount(0);
+});
+
 test('created and updated PRs are both linked in the UI', async ({ observatory, page }) => {
   const app = await observatory({
     github: dependencyHandler({
