@@ -149,8 +149,9 @@ deadline. It waits 60 seconds between collections. Browsers poll snapshots every
 
 ## API and authentication
 
-`GET /healthz` is public. `GET /api/apps` requires read authorization and returns
-503 until initial collection finishes. `POST /api/apps/refresh` requires read
+`GET /healthz` is unauthenticated for in-cluster probes; the Gateway routes only
+`/api`, so it is not reachable from outside. `GET /api/apps` requires read
+authorization and returns 503 until initial collection finishes. `POST /api/apps/refresh` requires read
 authorization and `X-Observatory-Request: refresh`, triggers collection immediately,
 and returns the fresh snapshot. Concurrent requests share an in-progress cycle;
 the bounded queue rejects excess requests rather than multiplying upstream work.
@@ -186,11 +187,13 @@ application vault supplies `k8s-config`, `hostname`, `api-client-id`,
 the platform ConfigMap to the chart-owned config Secret. Redeploy after inventory
 changes; restart the server after token rotation.
 
-The existing `rust-app` **7.0.0** chart is a language-independent native HTTP process
+The existing `rust-app` **8.0.0** chart is a language-independent native HTTP process
 chart; it now runs the Go image. Retaining it preserves the deployment/service
 selector, workload-identity service account, credential mount and `/healthz`
 probes without introducing infrastructure changes. There is no Rust code or
-toolchain. Release names remain `observatory` and `observatory-client`, and the
+toolchain. The chart routes only `PathPrefix /api` without a rewrite, and the
+server registers its public routes under `/api` itself (no `basePath` or
+`BASE_PATH`). Release names remain `observatory` and `observatory-client`, and the
 client chart remains `static-client-app` **5.0.0**. Reset Helm values on upgrades.
 
 Vite builds `frontend/dist`; `static-client.mjs` rewrites only document asset URLs.

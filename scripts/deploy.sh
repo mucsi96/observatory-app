@@ -26,7 +26,7 @@ kubectl get configmap observatory -o json | jq -er '.data["config.json"]' > "$wo
 OIDC_ISSUER=$(jq -er '.auth.issuer' "$work/inventory.json")
 
 helm repo add mucsi96 https://mucsi96.github.io/k8s-helm-charts --force-update
-serverChartVersion=7.0.0
+serverChartVersion=8.0.0
 clientChartVersion=5.0.0
 helm status "$AUTH_RELEASE" --namespace observatory >/dev/null
 helm show chart mucsi96/rust-app --version "$serverChartVersion" >/dev/null
@@ -34,7 +34,7 @@ helm show chart mucsi96/static-client-app --version "$clientChartVersion" >/dev/
 
 jq -n --arg image "$SERVER_IMAGE" --arg host "$HOSTNAME" --arg clientId "$API_CLIENT_ID" \
   --arg issuer "$OIDC_ISSUER" --argjson auth "$PROXY_AUTH" --slurpfile inventory "$work/inventory.json" '{
-  image:$image,host:$host,basePath:"/api",clientId:$clientId,auth:$auth,
+  image:$image,host:$host,clientId:$clientId,auth:$auth,
   serviceAccountName:"observatory-api-workload-identity",serviceAccount:{create:true,automountServiceAccountToken:true},
   env:{CONFIG_FILE:"/runtime-config/config.json",GITHUB_TOKEN_FILE:"/credentials/token",OIDC_ISSUER:$issuer,API_CLIENT_ID:$clientId},
   configFile:[{name:"config.json",mountPath:"/runtime-config/config.json",data:($inventory[0] | del(.auth) | tojson | @base64)}],
